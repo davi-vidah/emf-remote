@@ -1,0 +1,42 @@
+:root { --ink:#17241d; --soft:#5b6a61; --paper:#f3f5f1; --card:#fff; --line:#d5dcd4; --green:#0f6b45; --red:#b3261e }
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+html, body { height:100%; overscroll-behavior:none }
+body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
+#join { max-width:420px; min-height:100%; margin:auto; padding:32px 20px; display:flex; flex-direction:column; justify-content:center; gap:28px }
+h1 { font-size:28px; margin:0 } h2 { font-size:18px; margin:0 } p { margin:0 }
+form, section { display:grid; gap:12px }
+section { border-top:1px solid var(--line); padding-top:24px }
+section p { color:var(--soft) }
+.logo { width:56px; height:56px; border-radius:14px; align-self:center; box-shadow:0 6px 20px rgba(10,48,30,.15) }
+#code { font:600 28px/1.2 system-ui; letter-spacing:.06em; text-align:center; padding:12px; border:1px solid var(--soft); border-radius:12px; width:100%; background:var(--card); color:var(--ink) }
+#password { font:inherit; min-height:52px; padding:12px; border:1px solid var(--soft); border-radius:12px; width:100%; background:var(--card); color:var(--ink) }
+#app-status { color:var(--red); font-weight:600 }
+#app-status:empty, #status:empty { display:none }
+button, .button { font:inherit; min-height:48px; padding:10px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); text-align:center; text-decoration:none; touch-action:manipulation; user-select:none; -webkit-user-select:none }
+button:disabled { opacity:.55 }
+:focus-visible { outline:3px solid #7fb89c; outline-offset:2px }
+.primary { background:var(--green); border-color:var(--green); color:#fff; font-weight:600 }
+#session { position:fixed; inset:0; display:flex; flex-direction:column; background:#0d1410 }
+#stage { flex:1; min-height:0; position:relative; overflow:hidden; touch-action:none; user-select:none; -webkit-user-select:none }
+#surface { position:absolute; transform-origin:0 0 }
+#surface > * { width:100%; height:100%; display:block; pointer-events:none }
+#loading { position:absolute; inset:0; display:grid; place-items:center; color:#c9d4cd; pointer-events:none }
+#session nav { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; padding:6px 6px calc(6px + env(safe-area-inset-bottom)) }
+#keys { display:flex; gap:6px; overflow-x:auto; padding:6px 6px 0 }
+#keys button { flex:none; min-width:48px }
+#session button { background:#1f2b24; border-color:#34443a; color:#eef3ef; padding:8px 6px; font-size:15px }
+#session button[aria-pressed=true] { background:#d9efe3; color:#0c3b27; border-color:#d9efe3 }
+#session nav button { padding:8px 2px; font-size:14px }
+#notice { position:absolute; left:12px; right:12px; top:12px; padding:10px 14px; border-radius:8px; background:#d9efe3; color:#0c3b27; pointer-events:none }
+#notice:empty { display:none }
+#session .danger { background:var(--red); border-color:var(--red) }
+#typing { position:fixed; left:0; bottom:0; width:1px; height:1px; opacity:0; border:0; padding:0; font-size:16px; resize:none; pointer-events:none }
+
+/* Em um computador: a imagem ocupa a janela toda, e a barra desce do alto. */
+.mouse #session nav { position:absolute; z-index:2; top:0; left:50%; display:flex; padding:8px 10px 18px; background:#0d1410e6; border-radius:0 0 14px 14px; transform:translate(-50%,calc(-100% + 12px)); transition:transform .18s }
+.mouse #session nav::after { content:''; position:absolute; left:50%; bottom:5px; width:44px; height:4px; margin-left:-22px; border-radius:2px; background:#8fa398 }
+.mouse #session nav:hover, .mouse #session.peek nav { transform:translate(-50%,0) }
+.mouse #session nav button { min-height:36px; padding:6px 16px }
+.mouse #keys { position:absolute; z-index:1; top:68px; left:50%; transform:translateX(-50%); max-width:100%; padding:6px; background:#0d1410e6; border-radius:12px }
+@media (prefers-reduced-motion:reduce) { .mouse #session nav { transition:none } }
