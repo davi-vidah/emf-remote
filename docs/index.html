@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#f3f5f1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' blob: data:; media-src 'self' blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://*.trycloudflare.com; img-src 'self' blob: data:; media-src 'self' blob:">
 <title>EMF Remote</title>
 <link rel="stylesheet" href="viewer.css">
 </head>
@@ -48,11 +48,18 @@
     <button id="b-keys" aria-pressed="false">Teclas</button>
     <button id="b-drag" aria-pressed="false">Arrastar</button>
     <button id="b-mic" aria-pressed="false">Microfone</button>
+    <button id="b-chat" aria-pressed="false">Mensagens</button>
     <button id="b-leave" class="danger">Sair</button>
   </nav>
+  <section id="chat" aria-label="Mensagens" hidden>
+    <p>Aparecem só nas duas telas, e somem no fim do acesso.</p>
+    <ul id="talk" aria-live="polite"></ul>
+    <form id="chat-form"><input id="chat-text" maxlength="1000" autocomplete="off" aria-label="Mensagem" placeholder="Escreva uma mensagem"><button>Enviar</button></form>
+  </section>
   <textarea id="typing" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Digitar no notebook"></textarea>
 </div>
 <script src="mqtt.min.js"></script>
+<script src="seal.js"></script>
 <script src="mail-web.js"></script>
 <script src="viewer.js"></script>
 </body>

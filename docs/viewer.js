@@ -2,15 +2,20 @@ const $ = id => document.getElementById(id)
 const ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }]
 const HAS_MOUSE = matchMedia('(pointer: fine)').matches
 const IN_APP = /Electron/.test(navigator.userAgent) // aberto pelo programa em outro computador
-const MAIL = window.daviMail // só na janela do programa: conversa pelo canal de mensagens em vez deste endereço
+const MAIL = window.daviMail // o canal de mensagens. Só não existe na página que o computador entrega na rede local
+// O QR code traz o código, a chave da conversa e às vezes o endereço reserva: #123456789.chave.nome
+const [, KEY_IN_QR, PLACE] = location.hash.match(/^#\d{9}\.([\w-]{43})(?:\.([a-z0-9-]{1,63}))?$/) || []
 const DIRECT_TIMEOUT = MAIL ? 15000 : 8000
 const GIVE_UP = 10 * 60000 // o mesmo prazo que o outro lado guarda a sessão
 const ROAD = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$|^http:\/\/[\d.]+:\d+$/
 const REASONS = {
   code: 'Código errado. Confira no computador.',
+  room: IN_APP ? 'Código errado. Confira no computador.' : 'Este QR code já trocou. Aponte a câmera para o que está no computador agora.',
+  wait: 'Muitas tentativas. Por segurança, espere 10 minutos e tente de novo.',
   password: 'Senha errada.',
   locked: 'Muitas senhas erradas. Espere 15 minutos e tente de novo.',
   'direct-off': 'O acesso direto está desligado nesse computador.',
+  account: IN_APP ? 'Esse computador só aceita contas Google liberadas. Entre com a sua conta na tela inicial do EMF Remote. Se já entrou, peça para liberarem o seu e-mail lá.' : 'Esse computador só aceita contas Google liberadas, pelo programa EMF Remote.',
   untrusted: 'O outro computador não confia mais neste. Entre com o código dele.',
   over: 'A conexão acabou. Entre de novo com o código que está no computador.',
   busy: 'O computador já está em uso por outro aparelho.',
@@ -31,7 +36,10 @@ let lastSeen = 0
 let lostAt = 0
 let ticket = null // o passe para voltar à mesma sessão
 let spare = null // canal novo sendo testado enquanto a imagem segue pelo caminho direto
-let road = null // endereço do outro computador na internet, para quando não dá para ir direto
+// Endereço do outro computador, para quando não dá para ir direto. onlyRoad: ele é o único caminho conhecido.
+let home = MAIL ? PLACE && `https://${PLACE}.trycloudflare.com` : location.origin
+let onlyRoad = !!home
+let road = home
 let needRoad = false
 let roadTries = 0
 
@@ -64,10 +72,10 @@ $('open-app').onclick = () => {
     $('app-status').textContent = 'O computador ainda está preparando o endereço para o app. Tente de novo em alguns segundos.'
     return
   }
-  const q = new URLSearchParams({ u: MAIL ? road : location.origin, c: code })
+  const q = new URLSearchParams({ u: road, c: code, k: KEY_IN_QR })
   // O nome do pacote garante que nenhum outro app atenda o link.
   // Se o app não estiver instalado, o navegador volta para esta página com ?app=falta.
-  const back = encodeURIComponent(`${location.origin}${location.pathname}?app=falta${MAIL ? location.hash : `#${code}`}`)
+  const back = encodeURIComponent(`${location.origin}${location.pathname}?app=falta${location.hash}`)
   location.href = `intent://connect?${q}#Intent;scheme=davi;package=app.davi.remoto;S.browser_fallback_url=${back};end`
 }
 if (new URLSearchParams(location.search).get('app') === 'falta') {
@@ -134,17 +142,20 @@ const byMail = () => ws instanceof MailLine
 // Uma página https não pode falar com um endereço http.
 const usable = address => ROAD.test(address) && (location.protocol !== 'https:' || address.startsWith('https:'))
 if (MAIL && !IN_APP && !$('share').hidden) askRoad()
-if (MAIL && !IN_APP && !/\.[\w-]{43}$/.test(location.hash)) {
+if (!IN_APP && !KEY_IN_QR) {
   $('form').hidden = $('share').hidden = true
   $('form').insertAdjacentHTML('afterend', '<p>Abra o EMF Remote no computador, clique em "Usar o celular para controlar este computador" e aponte a câmera para o QR code.</p>')
 }
 
+// A sala da conversa: de onde sai a chave que cifra tudo. No programa quem sabe fazer essa conta é ele.
+const roomOf = MAIL?.room
+  ? credential => MAIL.room(credential).then(({ base, key }) => seals.roomFrom(base, seals.fromText(key)))
+  : ({ ticket }) => seals.secretRoom(ticket || KEY_IN_QR)
 // O endereço na internet entra quando a rede não deixa ir direto, ou de vez em quando se o canal não responde.
 function openLine (credential) {
-  const useRoad = MAIL && road && (needRoad ? attempts % 2 === 0 : attempts % 3 === 2)
+  const useRoad = road && (onlyRoad || needRoad ? attempts % 2 === 0 : attempts % 3 === 2)
   if (MAIL && !useRoad) return new MailLine(credential)
-  const base = useRoad ? road : location.origin
-  return new WebSocket(`${base.replace(/^http/, 'ws')}/ws`)
+  return new seals.Road(road, roomOf(credential), { prove: credential.ticket ? null : MAIL?.prove })
 }
 
 // Queda de rede: tenta de novo até voltar, até o prazo acabar ou até a pessoa sair.
@@ -182,7 +193,6 @@ function connect (credential, background = false) {
   const mine = background ? new MailLine(credential) : openLine(credential)
   if (background) spare = mine
   else { ws = mine; lastSeen = Date.now() }
-  mine.binaryType = 'blob'
   mine.onopen = () => mine.send(JSON.stringify({ type: 'join', role: 'viewer', ...credential, name: deviceName() }))
   mine.onclose = () => {
     if (spare === mine) { spare = null; if (stop) finish(message); return }
@@ -191,14 +201,16 @@ function connect (credential, background = false) {
     else if (linked()) keepLine()
     else reconnect()
   }
-  mine.onmessage = async e => {
+  mine.onmessage = e => {
     if (ws !== mine && spare !== mine) return
     if (ws === mine) lastSeen = Date.now()
     if (typeof e.data !== 'string') return drawFrame(e.data)
     const msg = JSON.parse(e.data)
     if (msg.type === 'waiting') status(IN_APP ? 'Agora clique em "Permitir" no outro computador.' : 'Agora toque em "Permitir" no computador.')
     else if (msg.type === 'refused') {
-      message = REASONS[msg.reason] || message
+      // Sem sala do outro lado, o que venceu é o que a pessoa usou para entrar.
+      const reason = msg.reason !== 'room' ? msg.reason : credential.ticket ? 'over' : credential.token ? 'untrusted' : 'room'
+      message = REASONS[reason] || message
       stop = msg.reason !== 'busy' || (!background && attempts >= 6)
       mine.close()
     }
@@ -225,6 +237,7 @@ function connect (credential, background = false) {
       if (needRoad && byMail()) takeRoad()
     }
     else if (msg.type === 'trusted') trusted(msg)
+    else if (msg.type === 'chat') hearChat(String(msg.text).slice(0, 1000))
     else if (msg.type === 'ended') { message = 'O acesso foi encerrado no computador.'; stop = true }
     else if (msg.type === 'replaced') { message = 'Outro aparelho entrou com a mesma senha.'; stop = true }
     else if (msg.type === 'signal') {
@@ -235,14 +248,20 @@ function connect (credential, background = false) {
 }
 
 // ---------- Chamado pelo programa, quando a página abre na janela dele ----------
-function enterFromApp (name, password, remember) {
+// from: endereço do outro computador, quando ele não foi achado pelo canal de mensagens.
+function startFrom (name, from) {
   myName = name
+  road = home = from
+  onlyRoad = !!from
+}
+function enterFromApp (name, from, password, remember) {
+  startFrom(name, from)
   wantTrust = remember
   if (password) { $('use-password').click(); $('password').value = password }
   $('form').requestSubmit()
 }
-function enterTrusted (name, device, token) {
-  myName = name
+function enterTrusted (name, from, device, token) {
+  startFrom(name, from)
   $('connect').disabled = true
   status('Conectando…')
   connect({ device, token })
@@ -255,7 +274,7 @@ function askTrust () {
 }
 function trusted (msg) {
   if (!msg.ok) return notice('O outro computador não aceitou ser lembrado.')
-  postMessage({ type: 'davi-trusted', id: msg.id, token: msg.token, meet: msg.meet, name: msg.name }, '/')
+  postMessage({ type: 'davi-trusted', id: msg.id, token: msg.token, meet: msg.meet, host: msg.host, name: msg.name }, '/')
   notice('Pronto. Da próxima vez, conecte com um clique em "Computadores confiáveis".')
 }
 
@@ -273,11 +292,15 @@ function drop () {
 function finish (message) {
   clearTimeout(retry)
   drop()
-  secret = ticket = road = null
+  secret = ticket = null
+  road = home
   attempts = lostAt = roadTries = 0
   needRoad = false
   $('password').value = ''
   $('typing').blur()
+  $('talk').replaceChildren()
+  $('chat-text').value = ''
+  showChat(false)
   $('session').hidden = true
   $('join').hidden = false
   $('connect').disabled = false
@@ -527,7 +550,7 @@ const KEY = {
   Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown'
 }
 document.addEventListener('keydown', e => {
-  if ($('session').hidden || e.isComposing || e.keyCode === 229) return
+  if ($('session').hidden || e.isComposing || e.keyCode === 229 || e.target === $('chat-text')) return
   const mods = [e.ctrlKey && 'control', e.altKey && 'alt', e.shiftKey && 'shift', e.metaKey && 'command'].filter(Boolean)
   const key = KEY[e.key] || (/^F\d+$/.test(e.key) ? e.key.toLowerCase() : null)
   const combo = (e.ctrlKey || e.metaKey || e.altKey) && !e.getModifierState('AltGraph') && /^[a-z0-9]$/i.test(e.key)
@@ -596,6 +619,35 @@ async function micOn () {
   signalOut({ mic: true })
   $('b-mic').setAttribute('aria-pressed', 'true')
   notice('Microfone ligado. Toque em "Microfone" de novo para desligar.')
+}
+
+// ---------- Mensagens ----------
+function showChat (on) {
+  $('chat').hidden = !on
+  $('b-chat').setAttribute('aria-pressed', String(on))
+  if (on) $('chat-text').focus()
+  else if (HAS_MOUSE && !$('session').hidden) typing.focus()
+}
+function said (text, mine) {
+  const li = document.createElement('li')
+  li.textContent = text
+  li.classList.toggle('mine', mine)
+  $('talk').append(li)
+  while ($('talk').children.length > 200) $('talk').firstChild.remove()
+  $('talk').scrollTop = $('talk').scrollHeight
+}
+function hearChat (text) {
+  said(text, false)
+  if ($('chat').hidden) notice(`Mensagem: ${text}`, 10000)
+}
+$('b-chat').onclick = () => showChat($('chat').hidden)
+$('chat-form').onsubmit = e => {
+  e.preventDefault()
+  const text = $('chat-text').value.trim()
+  if (!text || ws?.readyState !== WebSocket.OPEN) return
+  ws.send(JSON.stringify({ type: 'chat', text }))
+  said(text, true)
+  $('chat-text').value = ''
 }
 
 // ---------- Medidor ----------
