@@ -9,8 +9,8 @@ const mailWeb = (() => {
 
   // A conversa em si. As contas do navegador são assíncronas, então cada sentido tem uma fila para não trocar a ordem.
   class Line {
-    constructor ({ id, key, out, into, client, onMessage, onClose }) {
-      Object.assign(this, { id, key, out, into, client, onMessage, onClose, open: true, sent: 0, got: 0, sending: Promise.resolve(), reading: Promise.resolve() })
+    constructor ({ id, key, bind, out, into, client, onMessage, onClose }) {
+      Object.assign(this, { id, key, bind, out, into, client, onMessage, onClose, open: true, sent: 0, got: 0, sending: Promise.resolve(), reading: Promise.resolve() })
     }
 
     put (t, d) {
@@ -43,18 +43,19 @@ const mailWeb = (() => {
     }
   }
 
+  // secret: o segredo, ou a sala já pronta (no app do celular ela sai do código).
   // Procura a sala em todos os servidores e fica com o primeiro que responder. Devolve a conversa ou null.
   async function open (secret, { brokers = BROKERS, timeout = 9000, againMs = 1500, onMessage, onClose }) {
-    const room = await secretRoom(secret)
+    const room = typeof secret === 'string' ? await secretRoom(secret) : await secret
     const keys = await newKeys()
     return new Promise(resolve => {
       let done = false
       const calls = brokers.map(url => {
         const id = hex(random(16))
         const topics = { host: `${room.base}/h`, me: `${room.base}/${id}` }
-        const client = mqtt.connect(url, { protocolVersion: 4, clean: true, keepalive: 30, connectTimeout: 8000, reconnectPeriod: 0 })
+        const client = mqtt.connect(url, { protocolVersion: 4, clean: true, keepalive: 30, connectTimeout: 8000, reconnectPeriod: 0, timerVariant: 'native' })
         const call = { client, line: null, timer: null, dead: false }
-        const ask = async () => client.publish(topics.host, JSON.stringify({ i: id, o: await seal(room.key, topics.host, { open: true, id, pub: keys.pub }) }), { qos: 1 })
+        const ask = async () => client.publish(topics.host, JSON.stringify({ i: id, o: await seal(room.key, topics.host, { open: true, id, pub: keys.pub, at: Date.now() }) }), { qos: 1 })
         client.on('connect', () => client.subscribe(topics.me, { qos: 1 }, error => {
           if (done || error) return
           ask()
@@ -68,7 +69,7 @@ const mailWeb = (() => {
           const chat = hello && !done && await talk(room, keys, id, hello).catch(() => null)
           if (!chat || done) return
           done = true
-          call.line = new Line({ id, key: chat.key, out: topics.host, into: topics.me, client, onMessage, onClose })
+          call.line = new Line({ id, key: chat.key, bind: chat.bind, out: topics.host, into: topics.me, client, onMessage, onClose })
           finish(call)
         })
         client.on('error', () => {})
@@ -91,17 +92,21 @@ const mailWeb = (() => {
   }
 
   // A mesma cara do canal que o programa oferece na janela dele.
-  function asApp (home, brokers) {
+  // room: a sala já pronta, no lugar do segredo. prove(bind): a prova da conta, que vai antes de tudo.
+  function asApp (home, brokers, prove) {
     const lines = new Map()
     const closed = new Set()
     let tell = () => {}
     return {
-      async open (id, { ticket } = {}) {
-        const secret = ticket || home
+      async open (id, { ticket, room } = {}) {
+        const secret = ticket || room || home
         const options = { brokers, onMessage: text => tell({ id, type: 'message', text }), onClose: () => { lines.delete(id); tell({ id, type: 'close' }) } }
         const line = secret ? await open(secret, options).catch(() => null) : null
         if (!line || closed.has(id)) { line?.close(); return tell({ id, type: 'close' }) }
         lines.set(id, line)
+        const proof = !ticket && await prove?.(line.bind).catch(() => null)
+        if (proof) line.send(JSON.stringify(proof))
+        if (!line.open) return
         tell({ id, type: 'open' })
       },
       send: (id, text) => lines.get(id)?.send(text),

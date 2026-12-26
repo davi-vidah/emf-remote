@@ -1,7 +1,8 @@
 const $ = id => document.getElementById(id)
 const ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }]
-const HAS_MOUSE = matchMedia('(pointer: fine)').matches
-const IN_APP = /Electron/.test(navigator.userAgent) // aberto pelo programa em outro computador
+const ON_PHONE = /EMFRemoteApp/.test(navigator.userAgent) // aberto pelo app do celular
+const HAS_MOUSE = !ON_PHONE && matchMedia('(pointer: fine)').matches // no celular, só o botão Teclado abre o teclado
+const IN_APP = ON_PHONE || /Electron/.test(navigator.userAgent) // aberto pelo programa em outro computador, ou pelo app
 const MAIL = window.daviMail // o canal de mensagens. Só não existe na página que o computador entrega na rede local
 // O QR code traz o código, a chave da conversa e às vezes o endereço reserva: #123456789.chave.nome
 const [, KEY_IN_QR, PLACE] = location.hash.match(/^#\d{9}\.([\w-]{43})(?:\.([a-z0-9-]{1,63}))?$/) || []
@@ -15,7 +16,7 @@ const REASONS = {
   password: 'Senha errada.',
   locked: 'Muitas senhas erradas. Espere 15 minutos e tente de novo.',
   'direct-off': 'O acesso direto está desligado nesse computador.',
-  account: IN_APP ? 'Esse computador só aceita contas Google liberadas. Entre com a sua conta na tela inicial do EMF Remote. Se já entrou, peça para liberarem o seu e-mail lá.' : 'Esse computador só aceita contas Google liberadas, pelo programa EMF Remote.',
+  account: ON_PHONE ? 'Esse computador só aceita contas liberadas. Entre com a sua conta na parte "Conta". Se já entrou, peça para liberarem o seu e-mail lá.' : IN_APP ? 'Esse computador só aceita contas Google liberadas. Entre com a sua conta na tela inicial do EMF Remote. Se já entrou, peça para liberarem o seu e-mail lá.' : 'Esse computador só aceita contas Google liberadas, pelo programa EMF Remote.',
   untrusted: 'O outro computador não confia mais neste. Entre com o código dele.',
   over: 'A conexão acabou. Entre de novo com o código que está no computador.',
   busy: 'O computador já está em uso por outro aparelho.',
@@ -32,6 +33,8 @@ let candidates = []
 let secret = null // o que serve para voltar sozinho depois de uma queda: a senha ou o passe da sessão. Só na memória da página
 let retry = null
 let attempts = 0
+let phoneNotes = null // só no app do celular: { waiting, trust }, os avisos de quem entrou sem a conta
+let lastResort = null // só no app do celular: outro jeito de achar o computador, se o canal de mensagens não achar
 let lastSeen = 0
 let lostAt = 0
 let ticket = null // o passe para voltar à mesma sessão
@@ -49,9 +52,9 @@ const status = text => { $('status').textContent = text }
 
 $('code').value = pretty(location.hash)
 $('code').oninput = () => { $('code').value = pretty($('code').value) }
-$('share').hidden = !/Android/i.test(navigator.userAgent)
+$('share').hidden = ON_PHONE || !/Android/i.test(navigator.userAgent)
 document.body.classList.toggle('mouse', HAS_MOUSE)
-$('b-mic').hidden = IN_APP
+$('b-mic').hidden = IN_APP && !ON_PHONE
 if (HAS_MOUSE) $('b-keyboard').hidden = $('b-drag').hidden = true
 // O app conecta no endereço do computador na internet. A página fixa precisa perguntar qual é.
 function askRoad () {
@@ -188,8 +191,9 @@ setInterval(() => {
 
 // background: só repõe o canal, sem mexer na imagem que está passando.
 function connect (credential, background = false) {
+  let heard = false // o outro computador já respondeu alguma coisa
   let stop = false // o outro lado encerrou ou recusou: não insistir
-  let message = 'Não consegui falar com o computador. Veja se o programa está aberto.'
+  let message = IN_APP ? 'Não consegui falar com o computador. Veja se o programa está aberto.' : 'Não consegui falar com o computador. O QR code já trocou, ou o programa está fechado. Aponte a câmera de novo.'
   const mine = background ? new MailLine(credential) : openLine(credential)
   if (background) spare = mine
   else { ws = mine; lastSeen = Date.now() }
@@ -197,16 +201,18 @@ function connect (credential, background = false) {
   mine.onclose = () => {
     if (spare === mine) { spare = null; if (stop) finish(message); return }
     if (ws !== mine) return
+    if (!secret && !stop && !heard && lastResort) return lastResort(credential, message)
     if (!secret || stop) finish(message)
     else if (linked()) keepLine()
     else reconnect()
   }
   mine.onmessage = e => {
     if (ws !== mine && spare !== mine) return
+    heard = true
     if (ws === mine) lastSeen = Date.now()
     if (typeof e.data !== 'string') return drawFrame(e.data)
     const msg = JSON.parse(e.data)
-    if (msg.type === 'waiting') status(IN_APP ? 'Agora clique em "Permitir" no outro computador.' : 'Agora toque em "Permitir" no computador.')
+    if (msg.type === 'waiting') status(phoneNotes?.waiting || (IN_APP ? 'Agora clique em "Permitir" no outro computador.' : 'Agora toque em "Permitir" no computador.'))
     else if (msg.type === 'refused') {
       // Sem sala do outro lado, o que venceu é o que a pessoa usou para entrar.
       const reason = msg.reason !== 'room' ? msg.reason : credential.ticket ? 'over' : credential.token ? 'untrusted' : 'room'
@@ -266,16 +272,20 @@ function enterTrusted (name, from, device, token) {
   status('Conectando…')
   connect({ device, token })
 }
+let hoping = false // pedi para ser lembrado, e a resposta ainda não veio. Sem pedido, ninguém entra na lista
 function askTrust () {
   if (!wantTrust) return
   wantTrust = false
+  hoping = true
   ws.send(JSON.stringify({ type: 'trust', name: myName }))
-  notice('Para lembrar deste computador, clique em "Confiar" na tela dele.', 15000)
+  notice(phoneNotes?.trust || 'Para lembrar deste computador, clique em "Confiar" na tela dele.', 15000)
 }
 function trusted (msg) {
+  if (!hoping) return
+  hoping = false
   if (!msg.ok) return notice('O outro computador não aceitou ser lembrado.')
   postMessage({ type: 'davi-trusted', id: msg.id, token: msg.token, meet: msg.meet, host: msg.host, name: msg.name }, '/')
-  notice('Pronto. Da próxima vez, conecte com um clique em "Computadores confiáveis".')
+  notice(`Pronto. Da próxima vez, conecte com um ${ON_PHONE ? 'toque em "Computadores"' : 'clique em "Computadores confiáveis"'}.`)
 }
 
 function drop () {
@@ -292,6 +302,7 @@ function drop () {
 function finish (message) {
   clearTimeout(retry)
   drop()
+  hoping = false
   secret = ticket = null
   road = home
   attempts = lostAt = roadTries = 0
@@ -389,9 +400,22 @@ function takeRoad () {
   connect(secret)
 }
 
+// Um arquivo pequeno pode dizer que é uma imagem enorme, e abrir gastaria toda a memória. O tamanho vem no começo dele.
+async function tooBig (blob) {
+  const v = new DataView(await blob.slice(0, 4096).arrayBuffer())
+  if (v.getUint16(0) !== 0xffd8) return true
+  for (let at = 2; at + 9 <= v.byteLength; at += 2 + v.getUint16(at + 2)) {
+    const mark = v.getUint8(at + 1)
+    if (v.getUint8(at) !== 0xff) return true
+    if (mark >= 0xc0 && mark <= 0xcf && mark !== 0xc4 && mark !== 0xc8 && mark !== 0xcc) return v.getUint16(at + 5) * v.getUint16(at + 7) > 4096 * 4096
+  }
+  return true
+}
+
 async function drawFrame (blob) {
   if (!relay) return
   try {
+    if (await tooBig(blob)) throw new Error('imagem grande demais')
     const bmp = await createImageBitmap(blob)
     const c = $('canvas')
     const resized = c.width !== bmp.width || c.height !== bmp.height
@@ -437,8 +461,34 @@ function layout () {
   s.left = `${base.x}px`
   s.top = `${base.y}px`
   s.transform = `translate(${panX}px,${panY}px) scale(${zoom})`
+  showArrow()
 }
 new ResizeObserver(layout).observe($('stage'))
+
+// ---------- Modo mouse do app: o dedo empurra a seta, como no touchpad de um notebook ----------
+let pad = false
+let arrow = { x: 0.5, y: 0.5 }
+const PAD_SPEED = 1.3
+function showArrow () {
+  const mark = $('arrow')
+  if (!mark) return
+  mark.toggleAttribute('hidden', !pad)
+  mark.style.left = `${base.x + panX + arrow.x * base.w * zoom}px`
+  mark.style.top = `${base.y + panY + arrow.y * base.h * zoom}px`
+}
+function pushArrow (dx, dy) {
+  const c = n => Math.min(1, Math.max(0, n))
+  arrow = { x: c(arrow.x + dx * PAD_SPEED / (base.w * zoom)), y: c(arrow.y + dy * PAD_SPEED / (base.h * zoom)) }
+  // Com zoom, a imagem anda junto para a seta não sair da tela.
+  const box = stage.getBoundingClientRect()
+  const follow = (pan, start, size, room, at) => { const p = start + pan + at * size * zoom; return pan + (p < 40 ? 40 - p : p > room - 40 ? room - 40 - p : 0) }
+  panX = follow(panX, base.x, base.w, box.width, arrow.x)
+  panY = follow(panY, base.y, base.h, box.height, arrow.y)
+  layout()
+  act('move', arrow)
+}
+// Onde o toque vale: no dedo, ou na seta quando o modo mouse está ligado.
+const aim = (x, y) => pad ? { ...arrow } : at(x, y)
 
 function at (x, y) {
   const r = $('surface').getBoundingClientRect()
@@ -451,6 +501,7 @@ function at (x, y) {
 // Com "Arrastar" ligado, um dedo segura o botão do mouse. Dois dedos: zoom e mover.
 const fingers = new Map()
 let gesture = null
+const SLACK = 18 // o dedo sempre escorrega um pouco num toque. Até aqui ainda é toque
 let lastTap = null
 let dragging = false
 const stage = $('stage')
@@ -458,8 +509,10 @@ const stage = $('stage')
 stage.addEventListener('pointerdown', e => {
   e.preventDefault()
   stage.setPointerCapture(e.pointerId)
-  if (e.pointerType === 'mouse' && document.activeElement !== typing) typing.focus()
+  if (HAS_MOUSE && e.pointerType === 'mouse' && document.activeElement !== typing) typing.focus()
   if (e.pointerType === 'mouse') return act('down', { ...at(e.clientX, e.clientY), button: BUTTON[e.button] || 'left' })
+  // O Android às vezes não avisa que um dedo saiu. O primeiro dedo de um toque novo mostra que não há outro.
+  if (e.isPrimary && fingers.size) { if (gesture?.kind === 'drag') act('up', { ...aim(gesture.lastX, gesture.lastY), button: 'left' }); clearTimeout(gesture?.timer); fingers.clear() }
   fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
   if (fingers.size === 1) {
     gesture = { kind: 'tap', x: e.clientX, y: e.clientY, lastY: e.clientY, lastX: e.clientX }
@@ -467,12 +520,13 @@ stage.addEventListener('pointerdown', e => {
       if (gesture?.kind !== 'tap' || dragging) return
       gesture.kind = 'done'
       navigator.vibrate?.(20)
-      act('click', { ...at(gesture.x, gesture.y), button: 'right' })
+      act('click', { ...aim(gesture.x, gesture.y), button: 'right' })
+      showTap(gesture.x, gesture.y)
     }, 550)
   } else {
     clearTimeout(gesture?.timer)
-    if (gesture?.kind === 'drag') act('up', { ...at(gesture.lastX, gesture.lastY), button: 'left' })
-    gesture = { kind: 'pinch', ...pinch() }
+    if (gesture?.kind === 'drag') act('up', { ...aim(gesture.lastX, gesture.lastY), button: 'left' })
+    gesture = { kind: pad ? 'two' : 'pinch', ...pinch() }
   }
 })
 
@@ -487,6 +541,22 @@ stage.addEventListener('pointermove', e => {
   if (!fingers.has(e.pointerId) || !gesture) return
   fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
 
+  // No modo mouse, dois dedos andando juntos rolam a página, e se afastando dão zoom.
+  if (gesture.kind === 'two' && fingers.size >= 2) {
+    const n = pinch()
+    const spread = Math.abs(n.d - gesture.d)
+    const walk = Math.hypot(n.cx - gesture.cx, n.cy - gesture.cy)
+    if (Math.max(spread, walk) < 12) return
+    Object.assign(gesture, n, { kind: spread > walk ? 'pinch' : 'wheel' })
+  }
+  if (gesture.kind === 'wheel' && fingers.size >= 2) {
+    const n = pinch()
+    const dy = n.cy - gesture.cy
+    const dx = n.cx - gesture.cx
+    if (Math.abs(dy) + Math.abs(dx) < 4) return
+    act('scroll', { dx: Math.abs(dx) > Math.abs(dy) ? dx : 0, dy: Math.abs(dy) >= Math.abs(dx) ? dy : 0 })
+    return Object.assign(gesture, n)
+  }
   if (gesture.kind === 'pinch' && fingers.size >= 2) {
     const n = pinch()
     const box = stage.getBoundingClientRect()
@@ -499,14 +569,15 @@ stage.addEventListener('pointermove', e => {
     Object.assign(gesture, n)
     return layout()
   }
-  if (gesture.kind === 'tap' && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > 10) {
+  if (gesture.kind === 'tap' && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > SLACK) {
     clearTimeout(gesture.timer)
-    gesture.kind = dragging ? 'drag' : 'scroll'
-    const start = at(gesture.x, gesture.y)
+    gesture.kind = dragging ? 'drag' : pad ? 'push' : 'scroll'
+    const start = aim(gesture.x, gesture.y)
     if (dragging) act('down', { ...start, button: 'left' })
     else act('move', start)
   }
-  if (gesture.kind === 'drag') act('move', p)
+  if (pad && (gesture.kind === 'push' || gesture.kind === 'drag')) pushArrow(e.clientX - gesture.lastX, e.clientY - gesture.lastY)
+  else if (gesture.kind === 'drag') act('move', p)
   if (gesture.kind === 'scroll') {
     const dy = e.clientY - gesture.lastY
     const dx = e.clientX - gesture.lastX
@@ -517,17 +588,30 @@ stage.addEventListener('pointermove', e => {
   gesture.lastY = e.clientY
 })
 
+// Um círculo rápido onde o clique saiu, para a pessoa saber que o toque valeu. Só no app do celular.
+function showTap (x, y) {
+  if (!ON_PHONE) return
+  const box = stage.getBoundingClientRect()
+  const ring = document.createElement('i')
+  ring.className = 'tap'
+  ring.style.left = `${pad ? base.x + panX + arrow.x * base.w * zoom : x - box.left}px`
+  ring.style.top = `${pad ? base.y + panY + arrow.y * base.h * zoom : y - box.top}px`
+  ring.onanimationend = () => ring.remove()
+  stage.append(ring)
+}
+
 function lift (e) {
   if (e.pointerType === 'mouse') return act('up', { ...at(e.clientX, e.clientY), button: BUTTON[e.button] || 'left' })
   if (!fingers.delete(e.pointerId) || !gesture) return
   clearTimeout(gesture.timer)
-  if (gesture.kind === 'drag') act('up', { ...at(gesture.lastX, gesture.lastY), button: 'left' })
+  if (gesture.kind === 'drag') act('up', { ...aim(gesture.lastX, gesture.lastY), button: 'left' })
   if (gesture.kind === 'tap' && e.type === 'pointerup') {
     const now = performance.now()
     const again = lastTap && now - lastTap.t < 400 && Math.hypot(lastTap.x - gesture.x, lastTap.y - gesture.y) < 30
     // O segundo toque clica no mesmo ponto do primeiro, para o Windows entender como clique duplo.
     const p = again ? lastTap : gesture
-    act('click', { ...at(p.x, p.y), button: 'left' })
+    act('click', { ...aim(p.x, p.y), button: 'left' })
+    showTap(p.x, p.y)
     lastTap = again ? null : { x: gesture.x, y: gesture.y, t: now }
   }
   // Depois de uma pinça, o dedo que sobrou não pode virar clique.
@@ -582,6 +666,23 @@ typing.addEventListener('input', e => {
   if (!e.isComposing && (b.length < 3 || b.length > 200 || typing.value.includes('\n'))) resetTyping()
 })
 typing.addEventListener('blur', resetTyping)
+// Fechar o teclado pelo Voltar do Android não tira o foco do campo, e aí qualquer toque na tela abre o teclado de novo.
+// O app avisa quando o teclado fechou. No navegador, a altura da página que volta a crescer é o aviso.
+function keyboardClosed () {
+  if (!HAS_MOUSE && document.activeElement?.matches('input, textarea')) document.activeElement.blur()
+}
+if (!HAS_MOUSE && window.visualViewport) {
+  const seen = window.visualViewport
+  let width = seen.width
+  let high = seen.height
+  let low = Infinity
+  seen.addEventListener('resize', () => {
+    if (Math.abs(seen.width - width) > 40 || seen.scale > 1.01) { width = seen.width; high = low = seen.height; return }
+    high = Math.max(high, seen.height)
+    low = Math.min(low, seen.height)
+    if (low < high - 120 && seen.height > high - 60) { keyboardClosed(); low = seen.height }
+  })
+}
 
 // ---------- Microfone do celular no computador ----------
 let mic = null
@@ -670,7 +771,7 @@ async function measure () {
   const fps = Math.round((now.frames - before.frames) / (now.at - before.at) * 1000)
   return `${relay ? 'pelo servidor' : 'direta'}, ${fps < 2 ? 'tela parada' : `${fps} quadros por segundo`}${delay ? `, ${delay} ms` : ''}`
 }
-if (IN_APP) {
+if (IN_APP && !ON_PHONE) {
   setInterval(async () => {
     const text = await measure().catch(() => '')
     if (text !== null) document.title = text ? `EMF Remote (${text})` : 'EMF Remote'
@@ -700,6 +801,15 @@ $('b-drag').onclick = () => {
   dragging = !dragging
   $('b-drag').setAttribute('aria-pressed', String(dragging))
 }
+if ($('b-pad')) {
+  $('b-pad').onclick = () => {
+    pad = !pad
+    $('b-pad').setAttribute('aria-pressed', String(pad))
+    if (pad) arrow = { x: 0.5, y: 0.5 }
+    layout()
+    if (pad) { act('move', arrow); notice('Modo mouse: deslize para mover a seta e toque para clicar. Dois dedos rolam a página.') }
+  }
+}
 $('b-mic').onclick = () => mic ? micOff() : micOn()
 // Fechou a página: avisa pela conexão direta, que é a única que ainda dá tempo de usar.
 addEventListener('pagehide', () => {
@@ -714,7 +824,7 @@ function leave (message) {
 }
 $('b-leave').onclick = () => {
   leave('')
-  if (IN_APP) window.close()
+  if (IN_APP && !ON_PHONE) window.close()
 }
 for (const b of document.querySelectorAll('[data-key]')) {
   b.onclick = () => act('key', { key: b.dataset.key, mods: b.dataset.mods ? [b.dataset.mods] : [] })
